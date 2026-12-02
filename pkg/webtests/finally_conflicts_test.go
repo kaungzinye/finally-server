@@ -98,10 +98,13 @@ func TestFinallyPhonePriorityConflicts(t *testing.T) {
 	}
 	generated := humaRequest(t, e, http.MethodPatch, path, `{"title":"Blind patch"}`, token, "")
 	assert.Equal(t, 405, generated.Code, generated.Body.String())
-	for _, fields := range []string{`{"title":null}`, `{"title":"  "}`, `{"done":null}`, `{"priority":null}`, `{"priority":8}`, `{"unknown":true}`} {
+	for _, fields := range []string{`{"title":null}`, `{"title":"  "}`, `{"done":null}`, `{"priority":null}`, `{"priority":8}`, `{"project_id":null}`, `{"project_id":0}`, `{"unknown":true}`} {
 		patch(reopened.Revision, "phone", fields, 422)
 	}
-	cleared := patch(reopened.Revision, "phone", `{"due_date":null}`, 200)
+	moved := patch(reopened.Revision, "phone", `{"project_id":10}`, 200)
+	staleMove := patch(reopened.Revision, "api", `{"project_id":1}`, 409)
+	assert.Equal(t, moved, staleMove)
+	cleared := patch(moved.Revision, "phone", `{"due_date":null}`, 200)
 	assert.Contains(t, cleared.Deadline, "0001-01-01")
 	deleted := humaRequest(t, e, http.MethodDelete, path+fmt.Sprintf("?base_revision=%d&client=phone", cleared.Revision), "", token, "")
 	require.Equal(t, 204, deleted.Code, deleted.Body.String())

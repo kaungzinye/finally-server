@@ -25,7 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const finallyDailyFocusPath = "/api/v2/finally/projects/1/daily-focus/2026-09-06"
+const finallyDailyFocusPath = "/api/v2/finally/daily-focus/2026-09-06"
 
 type dailyFocusPick struct {
 	Provider       string `json:"provider"`
@@ -34,7 +34,6 @@ type dailyFocusPick struct {
 }
 
 type dailyFocusResponse struct {
-	ProjectID  int64            `json:"project_id"`
 	Day        string           `json:"day"`
 	Picks      []dailyFocusPick `json:"picks"`
 	Confirmed  bool             `json:"confirmed"`
@@ -77,7 +76,6 @@ func TestFinallyDailyFocusRoundTripsPicksInOrderAcrossProviders(t *testing.T) {
 		{Provider: "finally-server", WorkspaceID: "1", ExternalTaskID: "2"},
 	}
 	stored := decodeDailyFocus(t, put.Body.Bytes())
-	assert.Equal(t, int64(1), stored.ProjectID)
 	assert.Equal(t, "2026-09-06", stored.Day)
 	assert.Equal(t, expectedPicks, stored.Picks)
 	assert.False(t, stored.Confirmed)
@@ -170,7 +168,7 @@ func TestFinallyDailyFocusRejectsMalformedDay(t *testing.T) {
 
 	for _, day := range []string{"2026-9-6", "06-09-2026", "2026-13-01", "today", "2026-09-06T00:00:00Z"} {
 		t.Run(day, func(t *testing.T) {
-			path := "/api/v2/finally/projects/1/daily-focus/" + day
+			path := "/api/v2/finally/daily-focus/" + day
 			get := humaRequest(t, e, http.MethodGet, path, "", token, "")
 			assert.Equal(t, http.StatusUnprocessableEntity, get.Code, "body: %s", get.Body.String())
 			put := humaRequest(t, e, http.MethodPut, path, `{"picks":[],"confirmed":false,"focus_limit":3}`, token, "")
@@ -179,34 +177,38 @@ func TestFinallyDailyFocusRejectsMalformedDay(t *testing.T) {
 	}
 }
 
-func TestFinallyDailyFocusRequiresProjectPermission(t *testing.T) {
+func TestFinallyDailyFocusIsScopedToTheAuthenticatedAccount(t *testing.T) {
 	e, err := setupTestEnv()
 	require.NoError(t, err)
 
-	t.Run("no access to the project", func(t *testing.T) {
-		token := humaTokenFor(t, &testuser15)
-		get := humaRequest(t, e, http.MethodGet, finallyDailyFocusPath, "", token, "")
-		assert.Equal(t, http.StatusForbidden, get.Code, "body: %s", get.Body.String())
-		put := humaRequest(t, e, http.MethodPut, finallyDailyFocusPath, `{"picks":[],"confirmed":false,"focus_limit":3}`, token, "")
-		assert.Equal(t, http.StatusForbidden, put.Code, "body: %s", put.Body.String())
-	})
+	t.Run("accounts keep separate records for the same day", func(t *testing.T) {
+		first := humaTokenFor(t, &testuser1)
+		second := humaTokenFor(t, &testuser15)
 
-	t.Run("read only access can read but not write", func(t *testing.T) {
-		owner := humaTokenFor(t, &testuser6)
-		path := "/api/v2/finally/projects/9/daily-focus/2026-09-06"
-		seeded := humaRequest(t, e, http.MethodPut, path, `{"picks":[],"confirmed":false,"focus_limit":3}`, owner, "")
+		seeded := humaRequest(t, e, http.MethodPut, finallyDailyFocusPath, `{"picks":[
+			{"provider":"finally-server","workspace_id":"ws-1","external_task_id":"17"}
+		],"confirmed":true,"focus_limit":3}`, first, "")
 		require.Equal(t, http.StatusOK, seeded.Code, "body: %s", seeded.Body.String())
 
-		reader := humaTokenFor(t, &testuser1)
-		get := humaRequest(t, e, http.MethodGet, path, "", reader, "")
-		assert.Equal(t, http.StatusOK, get.Code, "body: %s", get.Body.String())
-		put := humaRequest(t, e, http.MethodPut, path, `{"picks":[],"confirmed":true,"focus_limit":3}`, reader, "")
-		assert.Equal(t, http.StatusForbidden, put.Code, "body: %s", put.Body.String())
+		otherGet := humaRequest(t, e, http.MethodGet, finallyDailyFocusPath, "", second, "")
+		assert.Equal(t, http.StatusNotFound, otherGet.Code, "body: %s", otherGet.Body.String())
+
+		otherPut := humaRequest(t, e, http.MethodPut, finallyDailyFocusPath, `{"picks":[],"confirmed":false,"focus_limit":2}`, second, "")
+		require.Equal(t, http.StatusOK, otherPut.Code, "body: %s", otherPut.Body.String())
+
+		firstGet := humaRequest(t, e, http.MethodGet, finallyDailyFocusPath, "", first, "")
+		require.Equal(t, http.StatusOK, firstGet.Code, "body: %s", firstGet.Body.String())
+		stored := decodeDailyFocus(t, firstGet.Body.Bytes())
+		assert.Equal(t, []dailyFocusPick{{Provider: "finally-server", WorkspaceID: "ws-1", ExternalTaskID: "17"}}, stored.Picks)
+		assert.True(t, stored.Confirmed)
+		assert.Equal(t, 3, stored.FocusLimit)
 	})
 
 	t.Run("requires authentication", func(t *testing.T) {
 		get := humaRequest(t, e, http.MethodGet, finallyDailyFocusPath, "", "", "")
 		assert.Equal(t, http.StatusUnauthorized, get.Code, "body: %s", get.Body.String())
+		put := humaRequest(t, e, http.MethodPut, finallyDailyFocusPath, `{"picks":[],"confirmed":false,"focus_limit":3}`, "", "")
+		assert.Equal(t, http.StatusUnauthorized, put.Code, "body: %s", put.Body.String())
 	})
 }
 
@@ -223,7 +225,7 @@ func TestFinallyDailyFocusContractExposesRoutes(t *testing.T) {
 		} `json:"paths"`
 	}
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &contract))
-	dailyFocus := contract.Paths["/finally/projects/{project}/daily-focus/{day}"]
+	dailyFocus := contract.Paths["/finally/daily-focus/{day}"]
 	assert.Equal(t, "finally-daily-focus-read", dailyFocus["get"].OperationID)
 	assert.Equal(t, "finally-daily-focus-replace", dailyFocus["put"].OperationID)
 	assert.Len(t, dailyFocus, 2)

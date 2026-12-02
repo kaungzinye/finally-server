@@ -128,7 +128,7 @@ func TestFinallyCanonicalReminderRules(t *testing.T) {
 	cleared := patch(replaced.Revision, `{"reminder_rules":[]}`, 200)
 	assert.Empty(t, cleared.Rules)
 	assert.NotNil(t, cleared.Rules)
-	list := humaRequest(t, e, http.MethodGet, "/api/v2/finally/projects/1/tasks", "", token, "")
+	list := humaRequest(t, e, http.MethodGet, "/api/v2/finally/tasks", "", token, "")
 	require.Equal(t, 200, list.Code)
 	var listed struct {
 		Items []task `json:"items"`

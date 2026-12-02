@@ -59,8 +59,10 @@ func TestFinallyServerOpenAPIContract(t *testing.T) {
 		"/finally/projects": {
 			"get": {OperationID: "finally-projects-list"},
 		},
+		"/finally/tasks": {
+			"get": {OperationID: "finally-tasks-list"},
+		},
 		"/finally/projects/{project}/tasks": {
-			"get":  {OperationID: "finally-tasks-list"},
 			"post": {OperationID: "finally-tasks-create"},
 		},
 		"/finally/tasks/{projecttask}": {
@@ -81,7 +83,7 @@ func TestFinallyServerOpenAPIContract(t *testing.T) {
 		"/finally/calendar/context": {
 			"post": {OperationID: "finally-calendar-context-read"},
 		},
-		"/finally/projects/{project}/daily-focus/{day}": {
+		"/finally/daily-focus/{day}": {
 			"get": {OperationID: "finally-daily-focus-read"},
 			"put": {OperationID: "finally-daily-focus-replace"},
 		},
@@ -117,18 +119,48 @@ func TestFinallyServerProjectDiscovery(t *testing.T) {
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &projects))
 		projectTitles := make(map[int64]string, len(projects))
 		for _, project := range projects {
-			assert.Len(t, project, 2)
+			assert.Len(t, project, 3)
 			assert.Contains(t, project, "id")
 			assert.Contains(t, project, "title")
+			assert.Contains(t, project, "is_default")
 			var id int64
 			var title string
+			var isDefault bool
 			require.NoError(t, json.Unmarshal(project["id"], &id))
 			require.NoError(t, json.Unmarshal(project["title"], &title))
+			require.NoError(t, json.Unmarshal(project["is_default"], &isDefault))
+			assert.False(t, isDefault)
 			projectTitles[id] = title
 		}
 		assert.Equal(t, "Test1", projectTitles[1])
 		assert.Equal(t, "Test10", projectTitles[10])
 		assert.NotContains(t, projectTitles, int64(9))
+	})
+
+	t.Run("identifies the account default project", func(t *testing.T) {
+		login := humaRequest(t, e, http.MethodPost, "/api/v2/finally/login", `{"username":"user3","password":"12345678"}`, "", "")
+		require.Equal(t, http.StatusOK, login.Code, "body: %s", login.Body.String())
+		var session struct {
+			Token string `json:"token"`
+		}
+		require.NoError(t, json.Unmarshal(login.Body.Bytes(), &session))
+
+		rec := humaRequest(t, e, http.MethodGet, "/api/v2/finally/projects", "", session.Token, "")
+		require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+
+		var projects []struct {
+			ID        int64  `json:"id"`
+			Title     string `json:"title"`
+			IsDefault bool   `json:"is_default"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &projects))
+		defaults := map[int64]bool{}
+		for _, project := range projects {
+			defaults[project.ID] = project.IsDefault
+		}
+		assert.True(t, defaults[4])
+		assert.False(t, defaults[2])
+		assert.False(t, defaults[3])
 	})
 
 	t.Run("returns an empty array when every accessible project is read only", func(t *testing.T) {
@@ -209,31 +241,57 @@ func TestFinallyServerAuthenticatedTaskLifecycle(t *testing.T) {
 	assert.Equal(t, "Plan tomorrow", task.Title)
 	assert.False(t, task.Done)
 
-	listed := humaRequest(t, e, http.MethodGet, "/api/v2/finally/projects/1/tasks", "", token, "")
+	otherCreated := humaRequest(t, e, http.MethodPost, "/api/v2/finally/projects/10/tasks", `{"title":"Review work"}`, token, "")
+	require.Equal(t, http.StatusCreated, otherCreated.Code, "body: %s", otherCreated.Body.String())
+	otherTask := decodeTask(otherCreated.Body.Bytes())
+	assert.Equal(t, int64(10), otherTask.ProjectID)
+
+	readOnlyCreated := humaRequest(t, e, http.MethodPost, "/api/v2/finally/projects/9/tasks", `{"title":"Read only task"}`, humaTokenFor(t, &testuser6), "")
+	require.Equal(t, http.StatusCreated, readOnlyCreated.Code, "body: %s", readOnlyCreated.Body.String())
+	readOnlyTask := decodeTask(readOnlyCreated.Body.Bytes())
+
+	listed := humaRequest(t, e, http.MethodGet, "/api/v2/finally/tasks?per_page=1000", "", token, "")
 	require.Equal(t, http.StatusOK, listed.Code, "body: %s", listed.Body.String())
 	var taskList struct {
 		Items []taskResponse `json:"items"`
 		Total int64          `json:"total"`
 	}
 	require.NoError(t, json.Unmarshal(listed.Body.Bytes(), &taskList))
-	assert.GreaterOrEqual(t, taskList.Total, int64(1))
+	assert.GreaterOrEqual(t, taskList.Total, int64(2))
 	assert.Contains(t, taskList.Items, task)
+	assert.Contains(t, taskList.Items, otherTask)
+	assert.NotContains(t, taskList.Items, readOnlyTask)
+
+	readOnlyAccountList := humaRequest(t, e, http.MethodGet, "/api/v2/finally/tasks", "", humaTokenFor(t, &testuser14), "")
+	require.Equal(t, http.StatusOK, readOnlyAccountList.Code, "body: %s", readOnlyAccountList.Body.String())
+	var emptyList struct {
+		Items []taskResponse `json:"items"`
+		Total int64          `json:"total"`
+	}
+	require.NoError(t, json.Unmarshal(readOnlyAccountList.Body.Bytes(), &emptyList))
+	assert.Empty(t, emptyList.Items)
+	assert.Equal(t, int64(0), emptyList.Total)
 
 	taskPath := fmt.Sprintf("/api/v2/finally/tasks/%d", task.ID)
 	read := humaRequest(t, e, http.MethodGet, taskPath, "", token, "")
 	require.Equal(t, http.StatusOK, read.Code, "body: %s", read.Body.String())
 	assert.Equal(t, "Plan tomorrow", decodeTask(read.Body.Bytes()).Title)
 
-	updated := humaRequest(t, e, http.MethodPut, taskPath, `{"base_revision":1,"client":"phone","fields":{"title":"Plan focused tomorrow"}}`, token, "")
+	updated := humaRequest(t, e, http.MethodPut, taskPath, `{"base_revision":1,"client":"phone","fields":{"title":"Plan focused tomorrow","project_id":10}}`, token, "")
 	require.Equal(t, http.StatusOK, updated.Code, "body: %s", updated.Body.String())
 	task = decodeTask(updated.Body.Bytes())
 	assert.Equal(t, "Plan focused tomorrow", task.Title)
+	assert.Equal(t, int64(10), task.ProjectID)
 	assert.False(t, task.Done)
+
+	forbiddenMove := humaRequest(t, e, http.MethodPut, taskPath, `{"base_revision":2,"client":"phone","fields":{"project_id":9}}`, token, "")
+	assert.Equal(t, http.StatusForbidden, forbiddenMove.Code, "body: %s", forbiddenMove.Body.String())
 
 	completed := humaRequest(t, e, http.MethodPost, taskPath+"/complete?base_revision=2&client=phone", "", token, "")
 	require.Equal(t, http.StatusOK, completed.Code, "body: %s", completed.Body.String())
 	task = decodeTask(completed.Body.Bytes())
 	assert.Equal(t, "Plan focused tomorrow", task.Title)
+	assert.Equal(t, int64(10), task.ProjectID)
 	assert.True(t, task.Done)
 	assert.NotEmpty(t, task.DoneAt)
 
@@ -258,7 +316,7 @@ func TestFinallyServerTaskLifecycleRequiresAuthentication(t *testing.T) {
 		path   string
 		body   string
 	}{
-		{name: "list", method: http.MethodGet, path: "/api/v2/finally/projects/1/tasks"},
+		{name: "list", method: http.MethodGet, path: "/api/v2/finally/tasks"},
 		{name: "create", method: http.MethodPost, path: "/api/v2/finally/projects/1/tasks", body: `{"title":"Unauthorized"}`},
 		{name: "read", method: http.MethodGet, path: "/api/v2/finally/tasks/1"},
 		{name: "update", method: http.MethodPut, path: "/api/v2/finally/tasks/1", body: `{"base_revision":0,"client":"api","fields":{"title":"Unauthorized"}}`},
@@ -285,7 +343,6 @@ func TestFinallyServerTaskLifecycleRequiresPermission(t *testing.T) {
 		path   string
 		body   string
 	}{
-		{name: "list", method: http.MethodGet, path: "/api/v2/finally/projects/1/tasks"},
 		{name: "create", method: http.MethodPost, path: "/api/v2/finally/projects/1/tasks", body: `{"title":"Forbidden"}`},
 		{name: "read", method: http.MethodGet, path: "/api/v2/finally/tasks/1"},
 		{name: "update", method: http.MethodPut, path: "/api/v2/finally/tasks/1", body: `{"base_revision":0,"client":"api","fields":{"title":"Forbidden"}}`},

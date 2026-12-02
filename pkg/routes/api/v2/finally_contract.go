@@ -25,8 +25,8 @@ import (
 	"sort"
 	"strings"
 
+	"code.vikunja.io/api/pkg/db"
 	"code.vikunja.io/api/pkg/models"
-	"code.vikunja.io/api/pkg/web/handler"
 
 	"github.com/danielgtaylor/huma/v2"
 )
@@ -51,7 +51,7 @@ func RegisterFinallyRoutes(api huma.API) {
 	Register(api, huma.Operation{
 		OperationID: "finally-projects-list",
 		Summary:     "List writable Finally projects",
-		Description: "Returns the authenticated user's task-owning projects with write or admin permission in the compact shape used by Finally iOS.",
+		Description: "Returns the authenticated account's task-owning projects with write or admin permission and identifies the default project.",
 		Method:      http.MethodGet,
 		Path:        "/finally/projects",
 		Tags:        tags,
@@ -59,11 +59,11 @@ func RegisterFinallyRoutes(api huma.API) {
 	Register(api, huma.Operation{
 		OperationID: "finally-tasks-list",
 		Summary:     "List Finally tasks",
-		Description: "Returns the authenticated user's tasks in one project, paginated and flat.",
+		Description: "Returns the authenticated account's tasks across every writable project, paginated and flat.",
 		Method:      http.MethodGet,
-		Path:        "/finally/projects/{project}/tasks",
+		Path:        "/finally/tasks",
 		Tags:        tags,
-	}, projectTasksList)
+	}, finallyTasksList)
 	Register(api, huma.Operation{
 		OperationID: "finally-tasks-create",
 		Summary:     "Create a Finally task",
@@ -156,6 +156,7 @@ func finallyClientContract(source *huma.OpenAPI) (*huma.OpenAPI, error) {
 	}
 	login := source.Paths["/finally/login"]
 	projects := source.Paths["/finally/projects"]
+	tasks := source.Paths["/finally/tasks"]
 	projectTasks := source.Paths["/finally/projects/{project}/tasks"]
 	task := source.Paths["/finally/tasks/{projecttask}"]
 	complete := source.Paths["/finally/tasks/{projecttask}/complete"]
@@ -163,9 +164,9 @@ func finallyClientContract(source *huma.OpenAPI) (*huma.OpenAPI, error) {
 	calendarAccount := source.Paths["/finally/calendar/accounts/{account}"]
 	calendarContext := source.Paths["/finally/calendar/context"]
 	deadlineMarker := source.Paths["/finally/calendar/accounts/{account}/deadline-markers/{task}"]
-	dailyFocus := source.Paths["/finally/projects/{project}/daily-focus/{day}"]
+	dailyFocus := source.Paths["/finally/daily-focus/{day}"]
 	if login == nil || login.Post == nil || projects == nil || projects.Get == nil ||
-		projectTasks == nil || projectTasks.Get == nil || projectTasks.Post == nil ||
+		tasks == nil || tasks.Get == nil || projectTasks == nil || projectTasks.Post == nil ||
 		task == nil || task.Get == nil || task.Put == nil || task.Delete == nil ||
 		complete == nil || complete.Post == nil || calendarAccounts == nil ||
 		calendarAccounts.Post == nil || calendarAccounts.Get == nil || calendarAccount == nil ||
@@ -186,8 +187,10 @@ func finallyClientContract(source *huma.OpenAPI) (*huma.OpenAPI, error) {
 		"/finally/projects": {
 			Get: projects.Get,
 		},
+		"/finally/tasks": {
+			Get: tasks.Get,
+		},
 		"/finally/projects/{project}/tasks": {
-			Get:  projectTasks.Get,
 			Post: projectTasks.Post,
 		},
 		"/finally/tasks/{projecttask}": {
@@ -208,7 +211,7 @@ func finallyClientContract(source *huma.OpenAPI) (*huma.OpenAPI, error) {
 		"/finally/calendar/context": {
 			Post: calendarContext.Post,
 		},
-		"/finally/projects/{project}/daily-focus/{day}": {
+		"/finally/daily-focus/{day}": {
 			Get: dailyFocus.Get,
 			Put: dailyFocus.Put,
 		},
@@ -240,8 +243,9 @@ func finallyClientContract(source *huma.OpenAPI) (*huma.OpenAPI, error) {
 }
 
 type finallyProject struct {
-	ID    int64  `json:"id" doc:"The project identifier."`
-	Title string `json:"title" doc:"The project title."`
+	ID        int64  `json:"id" doc:"The project identifier."`
+	Title     string `json:"title" doc:"The project title."`
+	IsDefault bool   `json:"is_default" doc:"True when this project is the account's default project, which Finally maps to Inbox."`
 }
 
 type finallyProjectListBody struct {
@@ -253,21 +257,20 @@ func finallyProjectsList(ctx context.Context, _ *struct{}) (*finallyProjectListB
 	if err != nil {
 		return nil, err
 	}
-	result, _, _, err := handler.DoReadAll(ctx, &models.Project{Expand: models.ProjectExpandableRights}, a, "", 1, -1)
+	s := db.NewSession()
+	defer s.Close()
+	projects, defaultProjectID, err := models.ListFinallyWritableProjects(s, a)
 	if err != nil {
 		return nil, translateDomainError(err)
-	}
-	projects, ok := result.([]*models.Project)
-	if !ok {
-		return nil, fmt.Errorf("projects.ReadAll returned unexpected type %T (expected []*models.Project)", result)
 	}
 
 	writable := make([]finallyProject, 0, len(projects))
 	for _, project := range projects {
-		if project.ID <= 0 || project.MaxPermission < models.PermissionWrite {
-			continue
-		}
-		writable = append(writable, finallyProject{ID: project.ID, Title: project.Title})
+		writable = append(writable, finallyProject{
+			ID:        project.ID,
+			Title:     project.Title,
+			IsDefault: defaultProjectID > 0 && project.ID == defaultProjectID,
+		})
 	}
 	return &finallyProjectListBody{Body: writable}, nil
 }
