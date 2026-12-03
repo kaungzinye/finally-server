@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"code.vikunja.io/api/pkg/user"
 	"code.vikunja.io/api/pkg/web"
 
 	"github.com/google/uuid"
@@ -187,6 +188,23 @@ func (t *Task) PatchFinally(s *xorm.Session, a web.Auth, base int64, client stri
 			t.ReminderRules = nil
 			err = json.Unmarshal(raw, &t.ReminderRules)
 			metadata = append(metadata, field)
+		case "project_id":
+			var targetProjectID int64
+			err = json.Unmarshal(raw, &targetProjectID)
+			if err == nil && targetProjectID <= 0 {
+				err = fmt.Errorf("project_id must be a positive project id")
+			}
+			if err == nil && targetProjectID != t.ProjectID {
+				canWrite, permErr := (&Project{ID: targetProjectID}).CanWrite(s, a)
+				if permErr != nil {
+					return permErr
+				}
+				if !canWrite {
+					return ErrGenericForbidden{}
+				}
+				t.ProjectID = targetProjectID
+			}
+			core = append(core, field)
 		default:
 			err = fmt.Errorf("unsupported task field")
 		}
@@ -231,4 +249,59 @@ func finallyFieldKey(field string) string {
 		return "due_date"
 	}
 	return field
+}
+
+func ListFinallyWritableProjects(s *xorm.Session, a web.Auth) ([]*Project, int64, error) {
+	doer, err := user.GetFromAuth(a)
+	if err != nil {
+		return nil, 0, err
+	}
+	fullUser, err := user.GetUserByID(s, doer.ID)
+	if err != nil {
+		return nil, 0, err
+	}
+	result, _, _, err := (&Project{Expand: ProjectExpandableRights}).ReadAll(s, a, "", 1, -1)
+	if err != nil {
+		return nil, 0, err
+	}
+	projects, ok := result.([]*Project)
+	if !ok {
+		return nil, 0, fmt.Errorf("projects.ReadAll returned unexpected type %T (expected []*models.Project)", result)
+	}
+	writable := make([]*Project, 0, len(projects))
+	for _, project := range projects {
+		if project.ID <= 0 || project.MaxPermission < PermissionWrite {
+			continue
+		}
+		writable = append(writable, project)
+	}
+	return writable, fullUser.DefaultProjectID, nil
+}
+
+func ListFinallyTasks(s *xorm.Session, a web.Auth, tf *TaskCollection, search string, page, perPage int) ([]*Task, int64, error) {
+	projects, _, err := ListFinallyWritableProjects(s, a)
+	if err != nil {
+		return nil, 0, err
+	}
+	opts, err := getTaskFilterOptsFromCollection(tf, nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	for _, expandValue := range tf.Expand {
+		if err := expandValue.Validate(); err != nil {
+			return nil, 0, err
+		}
+	}
+	opts.search = search
+	opts.page = page
+	opts.perPage = perPage
+	opts.expand = tf.Expand
+	if len(projects) == 0 {
+		return []*Task{}, 0, nil
+	}
+	tasks, _, total, err := getTasksForProjects(s, projects, a, opts, nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	return tasks, total, nil
 }

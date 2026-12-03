@@ -31,8 +31,8 @@ type finallyDailyFocusPick20260906171356 struct {
 
 type FinallyDailyFocus20260906171356 struct {
 	ID         int64                                 `xorm:"bigint autoincr not null unique pk"`
-	ProjectID  int64                                 `xorm:"bigint not null unique(finally_daily_focus_project_day)"`
-	Day        string                                `xorm:"varchar(10) not null unique(finally_daily_focus_project_day)"`
+	UserID     int64                                 `xorm:"bigint not null unique(finally_daily_focus_user_day)"`
+	Day        string                                `xorm:"varchar(10) not null unique(finally_daily_focus_user_day)"`
 	Picks      []finallyDailyFocusPick20260906171356 `xorm:"JSON not null"`
 	Confirmed  bool                                  `xorm:"not null default false"`
 	FocusLimit int                                   `xorm:"int not null"`
@@ -47,7 +47,7 @@ func (FinallyDailyFocus20260906171356) TableName() string {
 func init() {
 	migrations = append(migrations, &xormigrate.Migration{
 		ID:          "20260906171356",
-		Description: "Store the Finally Daily Focus per project and day",
+		Description: "Store the Finally Daily Focus per account and day",
 		Migrate: func(tx *xorm.Engine) error {
 			return tx.Sync(FinallyDailyFocus20260906171356{})
 		},

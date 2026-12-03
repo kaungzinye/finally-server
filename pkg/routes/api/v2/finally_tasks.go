@@ -50,6 +50,25 @@ func finallyTaskError(err error) error {
 	return translateDomainError(err)
 }
 
+func finallyTasksList(ctx context.Context, in *taskListAllInput) (*taskListBody, error) {
+	a, err := authFromCtx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	tc, err := in.filters().collection(0, 0, true)
+	if err != nil {
+		return nil, err
+	}
+	s := db.NewSession()
+	defer s.Close()
+	tasks, total, err := models.ListFinallyTasks(s, a, tc, in.Q, in.Page, in.PerPage)
+	if err != nil {
+		return nil, translateDomainError(err)
+	}
+	convertTasksToMarkdown(ctx, tasks...)
+	return &taskListBody{Body: NewPaginated(tasks, total, in.Page, in.PerPage)}, nil
+}
+
 func finallyTasksCreate(ctx context.Context, in *struct {
 	Project int64 `path:"project"`
 	Body    models.Task

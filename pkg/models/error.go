@@ -2658,10 +2658,10 @@ func (err ErrUserDataExportDoesNotExist) HTTPError() web.HTTPError {
 // Finally Daily Focus errors
 // =================
 
-// ErrFinallyDailyFocusDoesNotExist represents an error where no Daily Focus is stored for a project and day.
+// ErrFinallyDailyFocusDoesNotExist represents an error where no Daily Focus is stored for an account and day.
 type ErrFinallyDailyFocusDoesNotExist struct {
-	ProjectID int64
-	Day       string
+	UserID int64
+	Day    string
 }
 
 // IsErrFinallyDailyFocusDoesNotExist checks if an error is ErrFinallyDailyFocusDoesNotExist.
@@ -2671,7 +2671,7 @@ func IsErrFinallyDailyFocusDoesNotExist(err error) bool {
 }
 
 func (err ErrFinallyDailyFocusDoesNotExist) Error() string {
-	return fmt.Sprintf("No Daily Focus exists for this project and day [ProjectID: %d, Day: %s]", err.ProjectID, err.Day)
+	return fmt.Sprintf("No Daily Focus exists for this account and day [UserID: %d, Day: %s]", err.UserID, err.Day)
 }
 
 // ErrCodeFinallyDailyFocusDoesNotExist holds the unique world-error code of this error
@@ -2682,6 +2682,6 @@ func (err ErrFinallyDailyFocusDoesNotExist) HTTPError() web.HTTPError {
 	return web.HTTPError{
 		HTTPCode: http.StatusNotFound,
 		Code:     ErrCodeFinallyDailyFocusDoesNotExist,
-		Message:  "No Daily Focus exists for this project and day.",
+		Message:  "No Daily Focus exists for this account and day.",
 	}
 }

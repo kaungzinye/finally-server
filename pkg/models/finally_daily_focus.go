@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"time"
 
+	"code.vikunja.io/api/pkg/user"
 	"code.vikunja.io/api/pkg/web"
 
 	"xorm.io/xorm"
@@ -38,11 +39,11 @@ type FinallyDailyFocusPick struct {
 	ExternalTaskID string `json:"external_task_id" minLength:"1" doc:"The task id inside the provider workspace."`
 }
 
-// FinallyDailyFocus is the few tasks picked for one day in a project, bounded by the focus limit.
+// FinallyDailyFocus is the few tasks picked for one day in an account, bounded by the focus limit.
 type FinallyDailyFocus struct {
 	ID         int64                   `xorm:"bigint autoincr not null unique pk" json:"-"`
-	ProjectID  int64                   `xorm:"bigint not null unique(finally_daily_focus_project_day)" json:"project_id" readOnly:"true" doc:"The project this Daily Focus belongs to. Set from the URL."`
-	Day        string                  `xorm:"varchar(10) not null unique(finally_daily_focus_project_day)" json:"day" readOnly:"true" doc:"The calendar day as YYYY-MM-DD. Set from the URL."`
+	UserID     int64                   `xorm:"bigint not null unique(finally_daily_focus_user_day)" json:"-"`
+	Day        string                  `xorm:"varchar(10) not null unique(finally_daily_focus_user_day)" json:"day" readOnly:"true" doc:"The calendar day as YYYY-MM-DD. Set from the URL."`
 	Picks      []FinallyDailyFocusPick `xorm:"JSON not null" json:"picks" doc:"The picks in display order, zero to focus_limit entries with no duplicates."`
 	Confirmed  bool                    `xorm:"not null default false" json:"confirmed" doc:"Whether the user confirmed the Daily Focus for the day."`
 	FocusLimit int                     `xorm:"int not null" json:"focus_limit" doc:"The bound on Daily Focus size, one to five. Defaults to three when omitted or zero."`
@@ -54,23 +55,34 @@ func (*FinallyDailyFocus) TableName() string {
 	return "finally_daily_focus"
 }
 
-func (d *FinallyDailyFocus) CanRead(s *xorm.Session, a web.Auth) (bool, int, error) {
-	return (&Project{ID: d.ProjectID}).CanRead(s, a)
+func (d *FinallyDailyFocus) CanRead(_ *xorm.Session, a web.Auth) (bool, int, error) {
+	u, err := user.GetFromAuth(a)
+	if err != nil {
+		return false, int(PermissionRead), err
+	}
+	if d.UserID != u.ID {
+		return false, int(PermissionRead), nil
+	}
+	return true, int(PermissionAdmin), nil
 }
 
-func (d *FinallyDailyFocus) CanUpdate(s *xorm.Session, a web.Auth) (bool, error) {
-	return (&Project{ID: d.ProjectID}).CanWrite(s, a)
+func (d *FinallyDailyFocus) CanUpdate(_ *xorm.Session, a web.Auth) (bool, error) {
+	u, err := user.GetFromAuth(a)
+	if err != nil {
+		return false, err
+	}
+	return d.UserID == u.ID, nil
 }
 
-// GetFinallyDailyFocus loads the Daily Focus stored for one project and day.
-func GetFinallyDailyFocus(s *xorm.Session, projectID int64, day string) (*FinallyDailyFocus, error) {
+// GetFinallyDailyFocus loads the Daily Focus stored for one account and day.
+func GetFinallyDailyFocus(s *xorm.Session, userID int64, day string) (*FinallyDailyFocus, error) {
 	focus := &FinallyDailyFocus{}
-	exists, err := s.Where("project_id = ? AND day = ?", projectID, day).Get(focus)
+	exists, err := s.Where("user_id = ? AND day = ?", userID, day).Get(focus)
 	if err != nil {
 		return nil, err
 	}
 	if !exists {
-		return nil, ErrFinallyDailyFocusDoesNotExist{ProjectID: projectID, Day: day}
+		return nil, ErrFinallyDailyFocusDoesNotExist{UserID: userID, Day: day}
 	}
 	if focus.Picks == nil {
 		focus.Picks = []FinallyDailyFocusPick{}
@@ -78,7 +90,7 @@ func GetFinallyDailyFocus(s *xorm.Session, projectID int64, day string) (*Finall
 	return focus, nil
 }
 
-// Replace stores d as the whole Daily Focus for its project and day, creating it when none exists.
+// Replace stores d as the whole Daily Focus for its account and day, creating it when none exists.
 func (d *FinallyDailyFocus) Replace(s *xorm.Session) error {
 	if d.Picks == nil {
 		d.Picks = []FinallyDailyFocusPick{}
@@ -91,7 +103,7 @@ func (d *FinallyDailyFocus) Replace(s *xorm.Session) error {
 	}
 
 	existing := &FinallyDailyFocus{}
-	exists, err := s.Where("project_id = ? AND day = ?", d.ProjectID, d.Day).Get(existing)
+	exists, err := s.Where("user_id = ? AND day = ?", d.UserID, d.Day).Get(existing)
 	if err != nil {
 		return err
 	}
@@ -105,7 +117,7 @@ func (d *FinallyDailyFocus) Replace(s *xorm.Session) error {
 	}
 
 	// Timestamps come back from the database at column precision so PUT and GET agree byte for byte.
-	stored, err := GetFinallyDailyFocus(s, d.ProjectID, d.Day)
+	stored, err := GetFinallyDailyFocus(s, d.UserID, d.Day)
 	if err != nil {
 		return err
 	}
